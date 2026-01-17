@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+<meta charset="UTF-8">
+<title>Vírus & Mutantes</title>
+<style>
+
+#spawnVirus{
+ position:absolute;
+ top:44px;            /* embaixo da barra XP */
+ left:50%;
+ transform:translateX(-50%);
+ padding:8px 16px;
+ background:#ff4444;
+ color:white;
+ border:2px solid white;
+ font-weight:bold;
+ cursor:pointer;
+ z-index:15;
+}
+
+body{margin:0;overflow:hidden;background:black;font-family:Arial}
+canvas{
+ display:block;
+ position:absolute;
+ inset:0;
+ z-index:1;
+}
+
+/* ANALÓGICO */
+#stick{
+ position:absolute;left:50%;top:65%;
+ transform:translateX(-50%);
+ width:300px;height:300px;
+ border-radius:50%;
+ background:rgba(255,255,255,.15);
+ z-index:10
+}
+#thumb{
+ position:absolute;width:120px;height:120px;
+ border-radius:50%;
+ background:rgba(255,255,255,.5);
+ left:90px;top:90px
+}
+
+/* XP */
+#xpbar{
+ position:absolute;top:12px;left:50%;
+ transform:translateX(-50%);
+ width:420px;height:22px;
+ border:2px solid white;z-index:10
+}
+#xpfill{height:100%;background:#00ff88;width:0%}
+
+/* SELEÇÃO */
+#select{
+ position:absolute;inset:0;
+ background:radial-gradient(#0a3,#020);
+ display:flex;flex-direction:column;
+ align-items:center;justify-content:center;
+ z-index:30;color:white
+}
+.orgs{display:flex;gap:80px;margin-top:40px}
+.org{cursor:pointer;text-align:center}
+.org div{width:90px;height:90px;border-radius:50%;margin:auto}
+
+/* SKILLS */
+#skills{
+ position:absolute;inset:0;
+ background:rgba(0,0,0,.85);
+ display:none;
+ align-items:center;
+ justify-content:center;
+ gap:40px;
+ z-index:40
+}
+.skill{
+ width:190px;height:190px;
+ border:4px solid white;
+ display:flex;
+ flex-direction:column;
+ justify-content:center;
+ align-items:center;
+ color:white;
+ text-align:center;
+ cursor:pointer;
+ padding:10px
+}
+
+/* GAME OVER */
+#gameover{
+ position:absolute;inset:0;
+ background:rgba(0,0,0,.9);
+ display:none;
+ flex-direction:column;
+ align-items:center;
+ justify-content:center;
+ color:white;
+ z-index:50
+}
+</style>
+
+</head>
+<body>
+
+<button id="expansaoBtn">EXPANSÃO</button>
+
+<div id="xpbar">
+  <div id="xpfill"></div>
+</div>
+
+<canvas id="game"></canvas>
+
+<div id="select">
+ <h1>ESCOLHA SEU ORGANISMO</h1>
+ <div class="orgs" id="orgs"></div>
+</div>
+
+<div id="skills"></div>
+
+<div id="gameover">
+ <h1>GAME OVER</h1>
+ <button onclick="location.reload()">REINICIAR</button>
+</div>
+
+<div id="stick"><div id="thumb"></div></div>
+
+<button id="spawnVirus">INVOCAR VÍRUS</button>
+
+<script>
+    const VISAO = 200;
+// alcance de visão do inimigo em pixels
+    
+/* ===== BASE ===== */
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+canvas.width=innerWidth;
+canvas.height=innerHeight;
+
+const stick=document.getElementById("stick");
+const thumb=document.getElementById("thumb");
+const xpFill=document.getElementById("xpfill");
+const select=document.getElementById("select");
+const orgsDiv=document.getElementById("orgs");
+const skillsUI=document.getElementById("skills");
+const gameover=document.getElementById("gameover");
+const expansaoBtn = document.getElementById("expansaoBtn");
+
+let state="select",paused=false;
+const WORLD=6000;
+let cam={x:0,y:0};
+let summonHP = 2000;
+let summonABS = 2000
+let projectiles = [];
+let player = {
+  x: 200,
+  y: 200,
+  vida: 1000,
+  maxVida: 1000,
+  abs: 1000,
+
+  vel: 2.5,
+  size: 24,
+  color: "#2ecc71",
+
+  evocationsKilled: 0,
+  multiplicacao: false,
+  inflamacao: false
+};
+
+/* ORGANISMOS */
+const base = [
+ {name:"Bactéria 7389", vida:2000, abs:100, vel:2, size:24, color:"#2ecc71"},
+ {name:"Vírus 3652", vida:700, abs:600, vel:1.6, size:28, color:"#9acd32"},
+ {name:"Vírus 1932", vida:1000, abs:300, vel:3.2, size:18, color:"#cddc39"},
+ {name:"Vírus 2127", rand:true, color:"#DDFF80"}
+];
+/* SKILLS BASE */
+const skillsBase=[
+ {id:"dentes",name:"Dentes",base:100,apply:(p,v)=>p.abs+=v},
+ {id:"escamas",name:"Escamas",base:100,apply:(p,v)=>{p.maxVida+=v;p.vida+=v}},
+];
+
+/* <RARIDADE></RARIDADE>S */
+const rarities=[
+ {name:"Comum",chance:0.59,mult:1,color:"#ffffff"},
+ {name:"Raro",chance:0.30,mult:1.5,color:"#4da6ff"},
+ {name:"Épico",chance:0.10,mult:2.5,color:"#b366ff"},
+ {name:"Lendário",chance:0.01,mult:4,color:"#ffd700"}
+];
+
+function rollRarity(){
+ let r=Math.random(),sum=0;
+ for(let rar of rarities){
+  sum+=rar.chance;
+  if(r<=sum) return rar;
+ }
+ return rarities[0];
+}
+
+/* VARIÁVEIS */
+let skillsTaken={},enemies=[],dots=[];
+let xp=0,xpMax=30,level=1;
+let multiplicacaoCooldown = 0;
+let expansaoDesbloqueada = false;
+let expansaoAtiva = false;
+let expansaoCooldown = false;
+let expansaoTimer = 0;
+
+function startGame(){
+  select.style.display = "none";
+  enemies = [];
+  dots = [];
+  xp = 0;
+  level = 1;
+  xpMax = 30;
+  skillsTaken = {};
+
+  spawnDots(900);
+
+  // spawn inicial
+  spawnEnemies(40);
+
+  state = "game";
+
+  // spawn contínuo
+  setInterval(() => {
+    if (state === "game") spawnEnemies(5);
+  }, 6000);
+}
+
+function spawnEnemy() {
+ if (!player) return; // 🔒 segurança
+
+ let ang = Math.random() * Math.PI * 2;
+ let dist = 600 + Math.random() * 400; // 🔥 bem longe
+
+ let x = player.x + Math.cos(ang) * dist;
+ let y = player.y + Math.sin(ang) * dist;
+
+ enemies.push({
+  name: "Inimigo",
+  vida: 300,
+  maxVida: 300,
+  abs: 120,
+  vel: 1.2,
+  size: 18,
+  color: "red",
+  x, y,
+  tick: 0
+ });
+}
+
+/* SELEÇÃO */
+base.forEach(o => {
+  if (o.rand) return;
+
+  let d = document.createElement("div");
+  d.className = "org";
+  d.innerHTML = `
+    <div style="background:${o.color}"></div>
+    <p>${o.name}<br>HP ${o.vida}<br>ABS ${o.abs}</p>
+  `;
+
+  d.onclick = () => {
+    player = {
+      ...o,
+      maxVida: o.vida,
+      vida: o.vida,
+      x: WORLD / 2,
+      y: WORLD / 2,
+      evocationsKilled: 0,
+      multiplicacao: false,
+      inflamacao: false
+      
+    };
+
+    startGame();
+  };
+
+  orgsDiv.appendChild(d);
+});
+/* SPAWN */
+function spawnEnemies(qtd) {
+  for (let i = 0; i < qtd; i++) {
+
+    // escolhe um organismo base aleatório
+    let b = base[Math.floor(Math.random() * base.length)];
+
+    // 🧬 inimigo aleatório (Vírus 2127)
+  let ang = Math.random() * Math.PI * 2;
+let dist = 600 + Math.random() * 400;
+let x = player.x + Math.cos(ang) * dist;
+let y = player.y + Math.sin(ang) * dist;
+    if (b.rand) {
+        let vida = 500 + Math.random() * 10000;
+  enemies.push({
+    name: b.name,
+    vida,
+    maxVida: vida,
+    abs: 100 + Math.random() * 500,
+    vel: 1.4 + Math.random() * 1.8,
+    size: 18 + Math.random() * 14,
+    color: b.color,
+    x, y,
+    tick: 0
+  });
+} else {enemies.push({
+    name: b.name,
+    vida: b.vida,
+    maxVida: b.vida,
+    abs: b.abs,
+    vel: b.vel,
+    size: b.size,
+    color: b.color,
+    x, y,
+    tick: 0
+  });
+}
+}
+}
+/* SKILLS */
+function showSkills(){
+ paused=true;
+ skillsUI.innerHTML="";
+ skillsUI.style.display="flex";
+
+ skillsBase
+  .filter(s=>!skillsTaken[s.id])
+  .sort(()=>Math.random()-0.5)
+  .slice(0,3)
+  .forEach(s=>{
+   let rar=rollRarity();
+   let val=Math.floor(s.base*rar.mult);
+   let d=document.createElement("div");
+   d.className="skill";
+   d.style.borderColor=rar.color;
+   d.innerHTML=`<b style="color:${rar.color}">${s.name}</b>
+   <small>${rar.name}</small>
+   <p>+${val}</p>`;
+   d.onclick=()=>{
+    s.apply(player,val);
+    if(s.unique)skillsTaken[s.id]=true;
+    skillsUI.style.display="none";
+    paused=false;
+   };
+   skillsUI.appendChild(d);
+  });
+}
+
+/* ANALÓGICO */
+let joy={x:0,y:0},touching=false;
+stick.addEventListener("touchstart", e=>{
+  e.preventDefault();
+  touching = true;
+});
+stick.addEventListener("touchmove",e=>{
+ if(!touching||paused||state!=="game")return;
+ let r=150,rect=stick.getBoundingClientRect();
+ let tx=e.touches[0].clientX-rect.left-r;
+ let ty=e.touches[0].clientY-rect.top-r;
+ let d=Math.hypot(tx,ty);
+ if(d>r){tx*=r/d;ty*=r/d}
+ joy.x=tx/r;joy.y=ty/r;
+ thumb.style.left=tx+r-60+"px";
+ thumb.style.top=ty+r-60+"px";
+});
+stick.addEventListener("touchend",()=>{
+ touching=false;joy.x=joy.y=0;
+ thumb.style.left="90px";thumb.style.top="90px";
+});
+
+/* LOOP */
+function loop() {
+  requestAnimationFrame(loop);
+  if (state !== "game" || paused || !player) return;
+ctx.clearRect(0, 0, canvas.width, canvas.height);
+// 🌍 FUNDO DO MAPA
+ctx.fillStyle = "#050505";
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+// ✨ DOTS (PONTINHOS DO MAPA)
+ctx.fillStyle = "#0a3";
+for (let d of dots) {
+  ctx.fillRect(d.x - cam.x, d.y - cam.y, 2, 2);
+}
+  // 1️⃣ mover jogador
+  player.x += joy.x * player.vel;
+  player.y += joy.y * player.vel;
+
+  cam.x = player.x - canvas.width / 2;
+  cam.y = player.y - canvas.height / 2;
+  // ✅ Coletar dots
+for (let i = dots.length - 1; i >= 0; i--) {
+  let d = dots[i];
+  let dist = Math.hypot(player.x - d.x, player.y - d.y);
+  if (dist < player.size + 2) { // colisão player + pontinho
+    xp += 10;
+    dots.splice(i, 1);
+
+    // nivel up
+    if (xp >= xpMax) {
+      level++;
+      xp -= xpMax;
+      xpMax = Math.floor(xpMax * 1.2);
+      showSkills(); // abre skills
+      
+      
+    }
+  }
+}
+
+// 🔥 ATUALIZA A BARRA SEMPRE (FORA DO IF)
+xpFill.style.width = `${(xp / xpMax) * 100}%`;
+  
+  player.x = Math.max(0, Math.min(WORLD, player.x));
+player.y = Math.max(0, Math.min(WORLD, player.y));
+
+  // 2️⃣ passivas
+  checkMultiplicacao();
+
+  // 3️⃣ EXPANSÃO (AQUI)
+  if (expansaoAtiva) {
+    expansaoTimer--;
+    if (expansaoTimer <= 0) expansaoAtiva = false;
+
+    enemies.forEach(e => {
+      let d = Math.hypot(e.x - player.x, e.y - player.y);
+
+      if (d < 160) {
+        e.expTick = (e.expTick || 0) + 1;
+
+        if (e.expTick % 30 === 0) {
+  e.vida -= 300;
+}
+      }
+    });
+
+    // efeito visual
+    ctx.strokeStyle = "rgba(0,255,150,0.4)";
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(canvas.width / 2, canvas.height / 2, 160, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+// 4️⃣ PROJÉTEIS
+for (let i = projectiles.length - 1; i >= 0; i--) {
+  let p = projectiles[i];
+
+  p.y += p.dy;
+  p.life--;
+
+  ctx.fillStyle = p.color;
+  ctx.beginPath();
+  ctx.arc(p.x - cam.x, p.y - cam.y, 6, 0, Math.PI * 2);
+  ctx.fill();
+
+  for (let e of enemies) {
+  if (Math.hypot(e.x - p.x, e.y - p.y) < e.size) {
+    e.vida -= p.damage;
+    p.life = 0;
+    break;
+  }
+}
+}
+
+// 5️⃣ INIMIGOS atacam e perseguem
+for (let i = enemies.length - 1; i >= 0; i--) {
+  let e = enemies[i];
+
+  let alvo = escolherAlvo(e);
+  if (!alvo) continue;
+
+  let dx = alvo.x - e.x;
+  let dy = alvo.y - e.y;
+  let dist = Math.hypot(dx, dy);
+
+  // mover em direção ao alvo
+  if (dist > 1 && dist < VISAO) {
+    e.x += (dx / dist) * e.vel;
+    e.y += (dy / dist) * e.vel;
+  }
+
+  // atacar
+  if (dist < e.size + alvo.size) {
+    let dano = e.abs * 0.05;
+
+if (alvo.abs > dano) {
+  alvo.abs -= dano;
+} else {
+  let resto = dano - alvo.abs;
+  alvo.abs = 0;
+  alvo.vida -= resto;
+}
+
+    // matou outro inimigo → muta
+    if (alvo !== player && alvo.vida <= 0) {
+      let idx = enemies.indexOf(alvo);
+      if (idx !== -1) alvo.morto = true;
+      mutar(e);
+    }
+  }
+
+  // inimigo morreu
+  if (e.vida <= 0) {
+    onEvocationKilled(e);
+    e.morto = true;
+    continue;
+  }
+
+  // desenhar inimigo
+  ctx.fillStyle = e.color;
+  ctx.beginPath();
+  ctx.arc(e.x - cam.x, e.y - cam.y, e.size, 0, Math.PI * 2);
+  ctx.fill();
+  }enemies = enemies.filter(e => !e.morto);
+  // 6️⃣ PLAYER
+  ctx.fillStyle = player.color;
+  ctx.beginPath();
+  ctx.arc(canvas.width / 2, canvas.height / 2, player.size, 0, Math.PI * 2);
+  ctx.fill();
+  // 🔥 EFEITO INFLAMAÇÃO (PASSIVA)
+if (player.inflamacao) {
+  ctx.strokeStyle = "rgba(255,80,80,0.6)";
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(
+    canvas.width / 2,
+    canvas.height / 2,
+    player.size + 6,
+    0,
+    Math.PI * 2
+  );
+  ctx.stroke();
+}
+
+  // HUD
+  ctx.fillStyle = "white";
+  ctx.fillText("Nível " + level, 20, 26);
+  ctx.fillText("HP " + Math.floor(player.vida), 20, 44);
+  ctx.fillText("ABS: " + Math.floor(player.abs), 20, 66);
+
+  if (player.vida <= 0) {
+    state = "over";
+    gameover.style.display = "flex";
+  }
+}
+loop();
+
+function shootGreenProjectile() {
+  const absCusto = 300; // ABS gasto por projétil
+  if (player.abs < absCusto || player.vida < absCusto) return; // não pode atirar se não tiver ABS ou vida suficiente
+
+  player.abs -= absCusto;      // diminui ABS do jogador
+  player.vida -= absCusto;     // diminui vida do jogador também
+
+  projectiles.push({
+    x: player.x,
+    y: player.y,
+    dx: 0,
+    dy: -6,
+    damage: absCusto, // dano baseado no ABS gasto
+    life: 100,
+    color: "#00ff55"
+  });
+}
+
+function onEvocationKilled(enemy) {
+  if (enemy.name !== "Vírus Invocado") return;
+
+  player.evocationsKilled++;
+
+if (player.evocationsKilled >= 10) {
+  player.multiplicacao = true;
+}
+
+if (player.evocationsKilled >= 20) {
+  player.inflamacao = true;
+}
+
+if (player.evocationsKilled >= 30) {
+  expansaoDesbloqueada = true;
+  expansaoBtn.style.display = "block";
+}
+}
+function checkMultiplicacao() {
+  if (!player.multiplicacao) return;
+
+  // diminui cooldown
+  if (multiplicacaoCooldown > 0) {
+    multiplicacaoCooldown--;
+    return;
+  }
+
+  const parado = joy.x === 0 && joy.y === 0;
+  if (!parado) return;
+
+  if (player.vida > 300 && player.abs > 300) {
+    player.vida -= 300;
+    player.abs -= 300;
+    shootGreenProjectile();
+
+    // ⏱️ 1 segundo (60 FPS)
+    multiplicacaoCooldown = 60;
+  }
+}
+setInterval(() => {
+  if (!player || !player.inflamacao) return;
+  if (state !== "game") return;
+
+  player.vida = Math.min(player.vida + 100, player.maxVida);
+}, 30000); // 30 segundos
+
+expansaoBtn.onclick = () => {
+  if (!expansaoDesbloqueada) return;
+  if (expansaoAtiva || expansaoCooldown) return;
+
+  expansaoAtiva = true;
+  expansaoCooldown = true;
+  expansaoTimer = 60 * 30;  // 30 segundos
+   // resetar ticks de inimigos
+  enemies.forEach(e => e.expTick = 0);
+
+  setTimeout(() => {
+    expansaoCooldown = false;
+  }, 120000);
+};
+
+function getAlvoMaisFraco(e) {
+  let alvo = player;
+  let menorVida = player.vida;
+
+  for (let other of enemies) {
+    if (other === e) continue;
+    if (other.vida < menorVida) {
+      menorVida = other.vida;
+      alvo = other;
+    }
+  }
+  return alvo;
+}
+
+function mutar(e) {
+  if (Math.random() < 0.1) {
+    e.vida *= 2;
+    e.maxVida *= 2;
+    e.abs *= 2;
+  } else {
+    e.vida += 100;
+    e.maxVida += 100;
+    e.abs += 100;
+  }
+
+  // efeito visual opcional
+  e.size += 2;
+}
+
+//*ALVO 
+function escolherAlvo(e) {
+  if (!player) return null;
+
+  // prioridade: player
+  let dxp = player.x - e.x;
+  let dyp = player.y - e.y;
+  let distPlayer = Math.hypot(dxp, dyp);
+
+  if (distPlayer < VISAO) return player;
+
+  // senão, inimigo mais fraco
+  let alvo = null;
+  let menorVida = Infinity;
+
+  for (let outro of enemies) {
+    if (outro === e) continue;
+
+    let dx = outro.x - e.x;
+    let dy = outro.y - e.y;
+    let dist = Math.hypot(dx, dy);
+
+    if (dist < VISAO && outro.vida < menorVida) {
+      menorVida = outro.vida;
+      alvo = outro;
+    }
+  }
+
+  return alvo;
+}
+</script>
+</body>
+</html>
